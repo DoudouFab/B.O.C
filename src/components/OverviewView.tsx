@@ -225,8 +225,16 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
           </button>
         </div>
 
-        {visibleQuickApps.length > 0 ? (
-          <div className="grid grid-cols-3 gap-3 sm:gap-4 max-w-md sm:max-w-[420px]">
+        {visibleQuickApps.length > 0 && (
+          <div
+            className={`grid gap-3 sm:gap-4 ${
+              visibleQuickApps.length === 1
+                ? 'grid-cols-1 max-w-[136px]'
+                : visibleQuickApps.length === 2
+                ? 'grid-cols-2 max-w-[280px]'
+                : 'grid-cols-3 max-w-md sm:max-w-[420px]'
+            }`}
+          >
             {visibleQuickApps.map((app) => (
               <button
                 key={app.id}
@@ -244,10 +252,6 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                 />
               </button>
             ))}
-          </div>
-        ) : (
-          <div className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900">
-            Aucune des 3 applications n’est activée pour ce compte dans B.O.C. Contactez un administrateur.
           </div>
         )}
       </section>

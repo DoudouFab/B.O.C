@@ -24,6 +24,7 @@ interface SidebarProps {
   onReactivateLocalBackup?: () => void;
   onSignOut: () => void;
   controller: ControllerProfile;
+  allowedAppsCount?: number;
   mobileOpen: boolean;
   onCloseMobile: () => void;
 }
@@ -97,9 +98,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onReactivateLocalBackup,
   onSignOut,
   controller,
+  allowedAppsCount = 3,
   mobileOpen,
   onCloseMobile,
 }) => {
+  const overviewLabel =
+    allowedAppsCount === 3
+      ? 'Accueil · 3 Applis'
+      : allowedAppsCount > 0
+      ? 'Accueil · Applis'
+      : 'Accueil';
   const activeProject =
     selectedProjectId === 'all'
       ? null
@@ -220,7 +228,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 >
                   <Icon className="w-4 h-4" />
                 </span>
-                <span className="truncate">{item.label}</span>
+                <span className="truncate">
+                  {item.id === 'overview' ? overviewLabel : item.label}
+                </span>
               </button>
             );
           })}

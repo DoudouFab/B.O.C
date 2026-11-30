@@ -154,6 +154,10 @@ export default function App() {
       isAccessEntryAdmin(ownAccessEntry, userEmailNormalized)
   );
   const allowedApps = computeAllowedApps(ownAccessEntry, userEmailNormalized);
+  const allowedAppsCount =
+    Number(allowedApps.jtd) +
+    Number(allowedApps.inasep) +
+    Number(allowedApps.sitesnap);
 
   const showNotice = (msg: string) => {
     setNotice(msg);
@@ -284,8 +288,8 @@ export default function App() {
         }
 
         if (isRoot) {
-          await Promise.all(
-            ROOT_ADMIN_CONFIGS.map(async (cfg) => {
+          await Promise.all([
+            ...ROOT_ADMIN_CONFIGS.map(async (cfg) => {
               try {
                 const ref = doc(db, 'accessControl', cfg.email);
                 const existing = await getDoc(ref);
@@ -306,8 +310,11 @@ export default function App() {
               } catch {
                 // Non bloquant : les règles Firestore protègent déjà les admins racines
               }
-            })
-          );
+            }),
+            deleteDoc(doc(db, 'accessControl', 'fabien.pirquin@insaep.be')).catch(
+              () => {}
+            ),
+          ]);
         }
 
         const controllerRef = doc(db, 'controllers', uid);
@@ -2507,6 +2514,7 @@ export default function App() {
         onReactivateLocalBackup={() => void localBackup.reactivateFolder()}
         onSignOut={handleSignOut}
         controller={controller}
+        allowedAppsCount={allowedAppsCount}
         mobileOpen={mobileMenuOpen}
         onCloseMobile={() => setMobileMenuOpen(false)}
       />
@@ -2553,6 +2561,12 @@ export default function App() {
               <span className="font-semibold text-slate-900 truncate">
                 {liveAppId
                   ? getLiveAppInfo(liveAppId).title
+                  : activeTab === 'overview'
+                  ? allowedAppsCount === 3
+                    ? 'Accueil · 3 Applis'
+                    : allowedAppsCount > 0
+                    ? 'Accueil · Applis'
+                    : 'Accueil'
                   : TAB_LABELS[activeTab]}
               </span>
             </div>
@@ -2687,6 +2701,7 @@ export default function App() {
                   onCreateManualProject={handleUpsertProject}
                   onImportProjectControlerFile={handleImportProjectControlerFile}
                   onNotify={showNotice}
+                  allowProjectControler={allowedApps.inasep}
                 />
               )}
 
@@ -2705,6 +2720,7 @@ export default function App() {
                 <AppsConnectorView
                   controller={controller}
                   isAdmin={isAdminUser}
+                  allowedApps={allowedApps}
                   accessEntries={accessEntries}
                   onUpsertAccessEntry={handleUpsertAccessEntry}
                   onDeleteAccessEntry={handleDeleteAccessEntry}

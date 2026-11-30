@@ -21,7 +21,13 @@ import {
   getCachedCalendarAccessToken,
   requestCalendarAccessToken,
 } from '../firebase';
-import { AccessControlEntry, AccessRole, ControllerProfile } from '../types';
+import {
+  AccessControlEntry,
+  AccessRole,
+  AllowedAppsMap,
+  AppPermissionKey,
+  ControllerProfile,
+} from '../types';
 import {
   isRootAdminEmail,
   isValidAccessEmail,
@@ -52,6 +58,7 @@ interface LocalBackupControlProps {
 interface AppsConnectorViewProps {
   controller: ControllerProfile;
   isAdmin: boolean;
+  allowedApps?: AllowedAppsMap;
   accessEntries: AccessControlEntry[];
   onUpsertAccessEntry: (entry: {
     email: string;
@@ -79,6 +86,7 @@ interface AppsConnectorViewProps {
 export const AppsConnectorView: React.FC<AppsConnectorViewProps> = ({
   controller,
   isAdmin,
+  allowedApps = { jtd: true, inasep: true, sitesnap: true },
   accessEntries,
   onUpsertAccessEntry,
   onDeleteAccessEntry,
@@ -216,7 +224,14 @@ export const AppsConnectorView: React.FC<AppsConnectorViewProps> = ({
     }
   };
 
-  const appsList = [
+  const appsList: {
+    id: AppPermissionKey;
+    name: string;
+    desc: string;
+    iconSrc: string;
+    value: string;
+    setter: React.Dispatch<React.SetStateAction<string>>;
+  }[] = [
     {
       id: 'jtd',
       name: 'JDT',
@@ -242,6 +257,7 @@ export const AppsConnectorView: React.FC<AppsConnectorViewProps> = ({
       setter: setSitesnapUrl,
     },
   ];
+  const visibleAppsList = appsList.filter((app) => allowedApps[app.id]);
 
   const handleRestoreFileChange = async (
     e: React.ChangeEvent<HTMLInputElement>
@@ -731,46 +747,60 @@ export const AppsConnectorView: React.FC<AppsConnectorViewProps> = ({
       )}
 
       {controller.linksLocked ? (
-        <section className="bg-white border border-slate-200/90 rounded-2xl shadow-xs p-5 space-y-4">
-          <div className="flex items-start gap-3">
-            <Lock className="w-5 h-5 text-blue-700 shrink-0 mt-0.5" />
-            <div className="space-y-1">
-              <h2 className="text-sm font-semibold text-slate-900">
-                Applications liées et verrouillées (liens masqués)
-              </h2>
-              <p className="text-xs text-slate-600 leading-relaxed">
-                Vos 3 applications sont enregistrées, verrouillées et protégées : leurs liens restent masqués ici. Lancez-les directement depuis l’accueil B.O.C.
-              </p>
+        visibleAppsList.length > 0 && (
+          <section className="bg-white border border-slate-200/90 rounded-2xl shadow-xs p-5 space-y-4">
+            <div className="flex items-start gap-3">
+              <Lock className="w-5 h-5 text-blue-700 shrink-0 mt-0.5" />
+              <div className="space-y-1">
+                <h2 className="text-sm font-semibold text-slate-900">
+                  {visibleAppsList.length === 1
+                    ? 'Application liée et verrouillée (lien masqué)'
+                    : 'Applications liées et verrouillées (liens masqués)'}
+                </h2>
+                <p className="text-xs text-slate-600 leading-relaxed">
+                  {visibleAppsList.length === 1
+                    ? 'Votre application autorisée est enregistrée, verrouillée et protégée : son lien reste masqué ici. Lancez-la directement depuis l’accueil B.O.C.'
+                    : 'Vos applications autorisées sont enregistrées, verrouillées et protégées : leurs liens restent masqués ici. Lancez-les directement depuis l’accueil B.O.C.'}
+                </p>
+              </div>
             </div>
-          </div>
 
-          <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 pt-1">
-            {appsList.map((app) => {
-              const hasUrl = /^https?:\/\//i.test(app.value.trim());
-              return (
-                <div
-                  key={app.id}
-                  className="border border-slate-200/80 bg-slate-50/70 rounded-xl p-4 flex items-center gap-3"
-                >
-                  <img
-                    src={app.iconSrc}
-                    alt={`Icône ${app.name}`}
-                    referrerPolicy="no-referrer"
-                    className="w-10 h-10 rounded-lg border border-slate-200 bg-white object-contain shrink-0"
-                  />
-                  <div className="min-w-0">
-                    <h3 className="text-sm font-semibold text-slate-900 truncate">
-                      {app.name}
-                    </h3>
-                    <p className="text-[11px] font-medium text-emerald-700 mt-0.5">
-                      {hasUrl ? 'Liaison active · URL masquée' : 'Non configurée'}
-                    </p>
+            <div
+              className={`grid grid-cols-1 gap-4 pt-1 ${
+                visibleAppsList.length === 1
+                  ? 'lg:grid-cols-1 max-w-md'
+                  : visibleAppsList.length === 2
+                  ? 'lg:grid-cols-2'
+                  : 'lg:grid-cols-3'
+              }`}
+            >
+              {visibleAppsList.map((app) => {
+                const hasUrl = /^https?:\/\//i.test(app.value.trim());
+                return (
+                  <div
+                    key={app.id}
+                    className="border border-slate-200/80 bg-slate-50/70 rounded-xl p-4 flex items-center gap-3"
+                  >
+                    <img
+                      src={app.iconSrc}
+                      alt={`Icône ${app.name}`}
+                      referrerPolicy="no-referrer"
+                      className="w-10 h-10 rounded-lg border border-slate-200 bg-white object-contain shrink-0"
+                    />
+                    <div className="min-w-0">
+                      <h3 className="text-sm font-semibold text-slate-900 truncate">
+                        {app.name}
+                      </h3>
+                      <p className="text-[11px] font-medium text-emerald-700 mt-0.5">
+                        {hasUrl ? 'Liaison active · URL masquée' : 'Non configurée'}
+                      </p>
+                    </div>
                   </div>
-                </div>
-              );
-            })}
-          </div>
-        </section>
+                );
+              })}
+            </div>
+          </section>
+        )
       ) : (
         <form onSubmit={handleSubmit} className="space-y-5">
           <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">

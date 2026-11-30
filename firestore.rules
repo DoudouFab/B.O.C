@@ -41,7 +41,7 @@ service cloud.firestore {
         && request.auth.token.email is string
         && request.auth.token.email.lower() in [
           'pirquinfabien@gmail.com',
-          'fabien.pirquin@insaep.be'
+          'fabien.pirquin@inasep.be'
         ];
     }
 
@@ -259,7 +259,7 @@ service cloud.firestore {
         && isValidAccessControlEntry(incoming(), emailId)
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
-        && (!(emailId in ['pirquinfabien@gmail.com', 'fabien.pirquin@insaep.be'])
+        && (!(emailId in ['pirquinfabien@gmail.com', 'fabien.pirquin@inasep.be'])
           || (incoming().enabled == true && incoming().role == 'admin'));
 
       allow update: if isAdmin()
@@ -273,12 +273,12 @@ service cloud.firestore {
           'allowJtd', 'allowInasep', 'allowSitesnap',
           'updatedByEmail', 'updatedAt'
         ])
-        && (!(emailId in ['pirquinfabien@gmail.com', 'fabien.pirquin@insaep.be'])
+        && (!(emailId in ['pirquinfabien@gmail.com', 'fabien.pirquin@inasep.be'])
           || (incoming().enabled == true && incoming().role == 'admin'));
 
       allow delete: if isAdmin()
         && isValidEmailDocId(emailId)
-        && !(emailId in ['pirquinfabien@gmail.com', 'fabien.pirquin@insaep.be']);
+        && !(emailId in ['pirquinfabien@gmail.com', 'fabien.pirquin@inasep.be']);
     }
 
     // 5. Règles strictes par contrôleur autorisé (aucun accès croisé possible)

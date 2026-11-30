@@ -58,6 +58,7 @@ interface CalendarViewProps {
   ) => Promise<string | null>;
   onImportProjectControlerFile: (files: File | FileList | File[]) => Promise<void>;
   onNotify?: (msg: string) => void;
+  allowProjectControler?: boolean;
 }
 
 const WEEKDAYS = ['Lun', 'Mar', 'Mer', 'Jeu', 'Ven', 'Sam', 'Dim'];
@@ -173,6 +174,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
   onCreateManualProject,
   onImportProjectControlerFile,
   onNotify,
+  allowProjectControler = true,
 }) => {
   const todayStr = formatDateStr(new Date());
   const [viewMode, setViewMode] = useState<CalendarViewMode>('month');
@@ -688,15 +690,17 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
             className="hidden"
           />
 
-          <a
-            href={projectControlerUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-gradient-to-r from-blue-700 to-sky-600 text-xs font-semibold text-white hover:from-blue-800 hover:to-sky-700 shadow-xs shadow-blue-700/20 transition-all whitespace-nowrap"
-          >
-            <span>Encoder intempérie / JC dans Project-Controler</span>
-            <ExternalLink className="w-3.5 h-3.5" />
-          </a>
+          {allowProjectControler && (
+            <a
+              href={projectControlerUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-gradient-to-r from-blue-700 to-sky-600 text-xs font-semibold text-white hover:from-blue-800 hover:to-sky-700 shadow-xs shadow-blue-700/20 transition-all whitespace-nowrap"
+            >
+              <span>Encoder intempérie / JC dans Project-Controler</span>
+              <ExternalLink className="w-3.5 h-3.5" />
+            </a>
+          )}
         </div>
       </div>
 
@@ -1481,17 +1485,19 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                   )}
                 </div>
 
-                <div className="pt-2 flex justify-end">
-                  <a
-                    href={projectControlerUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-blue-700 text-xs font-medium text-white hover:bg-blue-800"
-                  >
-                    <span>Modifier dans Project-Controler</span>
-                    <ExternalLink className="w-3.5 h-3.5" />
-                  </a>
-                </div>
+                {allowProjectControler && (
+                  <div className="pt-2 flex justify-end">
+                    <a
+                      href={projectControlerUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-blue-700 text-xs font-medium text-white hover:bg-blue-800"
+                    >
+                      <span>Modifier dans Project-Controler</span>
+                      <ExternalLink className="w-3.5 h-3.5" />
+                    </a>
+                  </div>
+                )}
               </div>
             ) : (
               <form
