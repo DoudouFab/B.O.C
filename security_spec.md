@@ -1,8 +1,9 @@
 # Spécification de Sécurité Firestore — B.O.C (Boîte à Outils du Contrôleur)
 
 ## 1. Invariants de données et d'isolation
-1. **Isolation absolue par contrôleur** : Chaque contrôleur dispose uniquement de `/controllers/{controllerId}` et de ses sous-collections (`projects`, `todos`, `calendarEntries`, `notebooks`) où `controllerId == request.auth.uid` et `email_verified == true`.
-2. **Liaison unique du compte** : `uid`, `email` et `boundAt` de `/controllers/{controllerId}` sont strictement immuables.
-3. **Verrouillage des 3 liens** : Tant que `linksLocked == false`, le contrôleur peut enregistrer les liens et activer `linksLocked: true`. Une fois `linksLocked == true`, les URLs ne peuvent plus être modifiées.
-4. **Intégrité relationnelle** : Tout document enfant doit porter `ownerUid == controllerId` et référencer soit `'general'`, soit un `projectId` existant dans `/controllers/{controllerId}/projects/{projectId}`.
-5. **Intégrité temporelle & bornes de taille** : `createdAt` et `updatedAt` sont validés via `request.time`. Chaque chaîne et nombre est strictement borné.
+1. **Contrôle d'accès par liste blanche (`accessControl`)** : Seuls les administrateurs racines pré-encodés (`pirquinfabien@gmail.com`, `fabien.pirquin@insaep.be`) et les comptes explicitement autorisés (`enabled == true`) dans `/accessControl/{emailId}` peuvent accéder à `/controllers/{controllerId}` et ses sous-collections.
+2. **Protection des administrateurs racines** : Les comptes `pirquinfabien@gmail.com` et `fabien.pirquin@insaep.be` conservent toujours le rôle `admin` et `enabled: true` ; aucune requête ne peut les désactiver, rétrograder ou supprimer.
+3. **Isolation PII sur `accessControl`** : Un utilisateur non-administrateur ne peut lire (`get`) que son propre document `/accessControl/{son_email}` ; seul un administrateur peut lister, créer, modifier ou supprimer les accès.
+4. **Isolation absolue par contrôleur** : Chaque contrôleur autorisé dispose uniquement de `/controllers/{controllerId}` et de ses sous-collections (`projects`, `todos`, `calendarEntries`, `notebooks`) où `controllerId == request.auth.uid` et `email_verified == true`.
+5. **Liaison unique du compte & verrouillage des 3 liens** : `uid`, `email` et `boundAt` de `/controllers/{controllerId}` sont strictement immuables ; les 3 URLs applicatives restent protégées une fois `linksLocked == true`.
+6. **Intégrité relationnelle, temporelle & bornes de taille** : `createdAt` et `updatedAt` sont validés via `request.time`. Chaque document enfant référence soit `'general'`, soit un `projectId` existant dans `/controllers/{controllerId}/projects/{projectId}`.

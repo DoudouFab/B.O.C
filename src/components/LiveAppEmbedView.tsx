@@ -1,11 +1,13 @@
 import React, { useState } from 'react';
 import { ArrowLeft, ExternalLink } from 'lucide-react';
+import { AllowedAppsMap } from '../types';
 
 interface LiveAppEmbedViewProps {
   appId: 'jtd' | 'inasep' | 'sitesnap';
   title: string;
   url: string;
   iframeRef?: React.RefObject<HTMLIFrameElement | null>;
+  allowedApps?: AllowedAppsMap;
   onBackHome: () => void;
   onSwitchApp: (appId: 'jtd' | 'inasep' | 'sitesnap') => void;
 }
@@ -15,6 +17,7 @@ export const LiveAppEmbedView: React.FC<LiveAppEmbedViewProps> = ({
   title,
   url,
   iframeRef,
+  allowedApps = { jtd: true, inasep: true, sitesnap: true },
   onBackHome,
   onSwitchApp,
 }) => {
@@ -37,6 +40,7 @@ export const LiveAppEmbedView: React.FC<LiveAppEmbedViewProps> = ({
       iconSrc: 'app-icons/appli-photo-icon.png',
     },
   ];
+  const visibleTabs = tabs.filter((t) => allowedApps[t.id]);
 
   return (
     <div className="fixed inset-0 z-50 flex flex-col bg-white">
@@ -52,7 +56,7 @@ export const LiveAppEmbedView: React.FC<LiveAppEmbedViewProps> = ({
           </button>
 
           <div className="flex items-center gap-1 p-0.5 bg-slate-200/70 rounded-lg overflow-x-auto">
-            {tabs.map((t) => (
+            {visibleTabs.map((t) => (
               <button
                 key={t.id}
                 type="button"

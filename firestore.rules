@@ -13,6 +13,13 @@ service cloud.firestore {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    function isValidEmailDocId(id) {
+      return id is string
+        && id.size() >= 3
+        && id.size() <= 254
+        && id.matches('^[a-z0-9._%+\\-]+@[a-z0-9.\\-]+\\.[a-z]{2,}$');
+    }
+
     function incoming() {
       return request.resource.data;
     }
@@ -29,8 +36,43 @@ service cloud.firestore {
       return isSignedIn() && request.auth.token.email_verified == true;
     }
 
+    function isRootAdmin() {
+      return isVerified()
+        && request.auth.token.email is string
+        && request.auth.token.email.lower() in [
+          'pirquinfabien@gmail.com',
+          'fabien.pirquin@insaep.be'
+        ];
+    }
+
+    function hasAccessDoc() {
+      return isVerified()
+        && request.auth.token.email is string
+        && exists(/databases/$(database)/documents/accessControl/$(request.auth.token.email.lower()));
+    }
+
+    function accessDocData() {
+      return get(/databases/$(database)/documents/accessControl/$(request.auth.token.email.lower())).data;
+    }
+
+    function isAdmin() {
+      return isRootAdmin() || (
+        hasAccessDoc()
+        && accessDocData().enabled == true
+        && accessDocData().role == 'admin'
+      );
+    }
+
+    function isAuthorizedBocUser() {
+      return isRootAdmin() || (
+        hasAccessDoc()
+        && accessDocData().enabled == true
+        && accessDocData().role in ['admin', 'controller']
+      );
+    }
+
     function isControllerOwner(controllerId) {
-      return isVerified() && isValidId(controllerId) && request.auth.uid == controllerId;
+      return isAuthorizedBocUser() && isValidId(controllerId) && request.auth.uid == controllerId;
     }
 
     function isValidOptionalUrl(val) {
@@ -72,6 +114,29 @@ service cloud.firestore {
     }
 
     // 3. Schémas de validation (Anti-Update-Gap)
+    function isValidAccessControlEntry(data, emailId) {
+      return data.keys().hasAll([
+          'email', 'displayName', 'role', 'enabled',
+          'allowJtd', 'allowInasep', 'allowSitesnap',
+          'updatedByEmail', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'email', 'displayName', 'role', 'enabled',
+          'allowJtd', 'allowInasep', 'allowSitesnap',
+          'updatedByEmail', 'createdAt', 'updatedAt'
+        ])
+        && data.email is string && data.email == emailId
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && data.role in ['admin', 'controller']
+        && data.enabled is bool
+        && data.allowJtd is bool
+        && data.allowInasep is bool
+        && data.allowSitesnap is bool
+        && isValidEmailAddress(data.updatedByEmail)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     function isValidControllerProfile(data, controllerId) {
       return data.keys().hasAll([
           'uid', 'email', 'displayName', 'jtdUrl', 'inasepUrl', 'sitesnapUrl', 'linksLocked', 'boundAt', 'updatedAt'
@@ -180,7 +245,43 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
-    // 4. Règles strictes par contrôleur (aucun accès croisé possible)
+    // 4. Liste blanche des accès B.O.C (PII isolée : lecture de son propre document uniquement, ou admin)
+    match /accessControl/{emailId} {
+      allow get: if isValidEmailDocId(emailId) && (
+        isAdmin() ||
+        (isVerified() && request.auth.token.email is string && request.auth.token.email.lower() == emailId)
+      );
+
+      allow list: if isAdmin();
+
+      allow create: if isAdmin()
+        && isValidEmailDocId(emailId)
+        && isValidAccessControlEntry(incoming(), emailId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (!(emailId in ['pirquinfabien@gmail.com', 'fabien.pirquin@insaep.be'])
+          || (incoming().enabled == true && incoming().role == 'admin'));
+
+      allow update: if isAdmin()
+        && isValidEmailDocId(emailId)
+        && isValidAccessControlEntry(incoming(), emailId)
+        && incoming().email == existing().email
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName', 'role', 'enabled',
+          'allowJtd', 'allowInasep', 'allowSitesnap',
+          'updatedByEmail', 'updatedAt'
+        ])
+        && (!(emailId in ['pirquinfabien@gmail.com', 'fabien.pirquin@insaep.be'])
+          || (incoming().enabled == true && incoming().role == 'admin'));
+
+      allow delete: if isAdmin()
+        && isValidEmailDocId(emailId)
+        && !(emailId in ['pirquinfabien@gmail.com', 'fabien.pirquin@insaep.be']);
+    }
+
+    // 5. Règles strictes par contrôleur autorisé (aucun accès croisé possible)
     match /controllers/{controllerId} {
       allow get: if isControllerOwner(controllerId);
       allow list: if false;
@@ -218,7 +319,7 @@ service cloud.firestore {
 
       match /projects/{projectId} {
         allow get: if isControllerOwner(controllerId);
-        allow list: if isVerified() && request.auth.uid == controllerId && resource.data.ownerUid == request.auth.uid;
+        allow list: if isAuthorizedBocUser() && request.auth.uid == controllerId && resource.data.ownerUid == request.auth.uid;
 
         allow create: if isControllerOwner(controllerId)
           && isValidId(projectId)
@@ -245,7 +346,7 @@ service cloud.firestore {
 
       match /todos/{todoId} {
         allow get: if isControllerOwner(controllerId);
-        allow list: if isVerified() && request.auth.uid == controllerId && resource.data.ownerUid == request.auth.uid;
+        allow list: if isAuthorizedBocUser() && request.auth.uid == controllerId && resource.data.ownerUid == request.auth.uid;
 
         allow create: if isControllerOwner(controllerId)
           && isValidId(todoId)
@@ -271,7 +372,7 @@ service cloud.firestore {
 
       match /calendarEntries/{entryId} {
         allow get: if isControllerOwner(controllerId);
-        allow list: if isVerified() && request.auth.uid == controllerId && resource.data.ownerUid == request.auth.uid;
+        allow list: if isAuthorizedBocUser() && request.auth.uid == controllerId && resource.data.ownerUid == request.auth.uid;
 
         allow create: if isControllerOwner(controllerId)
           && isValidId(entryId)
@@ -298,7 +399,7 @@ service cloud.firestore {
 
       match /notebooks/{noteId} {
         allow get: if isControllerOwner(controllerId);
-        allow list: if isVerified() && request.auth.uid == controllerId && resource.data.ownerUid == request.auth.uid;
+        allow list: if isAuthorizedBocUser() && request.auth.uid == controllerId && resource.data.ownerUid == request.auth.uid;
 
         allow create: if isControllerOwner(controllerId)
           && isValidId(noteId)

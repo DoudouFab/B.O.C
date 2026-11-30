@@ -107,9 +107,42 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["ownerUid", "projectId", "title", "content", "pinned", "createdAt", "updatedAt"]
+    },
+    "AccessControlEntry": {
+      "title": "AccessControlEntry",
+      "description": "Autorisation d'accès B.O.C et droits d'ouverture des 3 applications par adresse e-mail.",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "format": "email", "minLength": 3, "maxLength": 254 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "role": { "type": "string", "enum": ["admin", "controller"] },
+        "enabled": { "type": "boolean" },
+        "allowJtd": { "type": "boolean" },
+        "allowInasep": { "type": "boolean" },
+        "allowSitesnap": { "type": "boolean" },
+        "updatedByEmail": { "type": "string", "format": "email", "minLength": 3, "maxLength": 254 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "email",
+        "displayName",
+        "role",
+        "enabled",
+        "allowJtd",
+        "allowInasep",
+        "allowSitesnap",
+        "updatedByEmail",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
+    "/accessControl/{emailId}": {
+      "schema": { "$ref": "#/entities/AccessControlEntry" },
+      "description": "Liste blanche des adresses e-mail autorisées à ouvrir B.O.C, avec rôle et accès aux 3 applis."
+    },
     "/controllers/{controllerId}": {
       "schema": { "$ref": "#/entities/ControllerProfile" },
       "description": "Profil unique lié au compte du contrôleur et configuration verrouillée des 3 liens."

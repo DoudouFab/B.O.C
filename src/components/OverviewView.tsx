@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import { PROJECT_COLOR_PALETTE } from '../data/initialData';
 import {
+  AllowedAppsMap,
   CalendarEntry,
   ControllerProfile,
   ModuleTab,
@@ -34,6 +35,7 @@ interface OverviewViewProps {
   ) => Promise<string | null | void>;
   onDeleteProject: (projectId: string) => Promise<void>;
   onImportProjectControlerFile: (files: File | FileList | File[]) => Promise<void>;
+  allowedApps?: AllowedAppsMap;
 }
 
 export const OverviewView: React.FC<OverviewViewProps> = ({
@@ -49,6 +51,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
   onUpsertProject,
   onDeleteProject,
   onImportProjectControlerFile,
+  allowedApps = { jtd: true, inasep: true, sitesnap: true },
 }) => {
   const [showProjectForm, setShowProjectForm] = useState(false);
   const [editingColorFor, setEditingColorFor] = useState<string | null>(null);
@@ -199,6 +202,8 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
     },
   ];
 
+  const visibleQuickApps = quickApps.filter((app) => allowedApps[app.id]);
+
   const getProject = (id: string) => projects.find((p) => p.id === id);
 
   return (
@@ -220,25 +225,31 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
           </button>
         </div>
 
-        <div className="grid grid-cols-3 gap-3 sm:gap-4 max-w-md sm:max-w-[420px]">
-          {quickApps.map((app) => (
-            <button
-              key={app.id}
-              type="button"
-              onClick={() => onOpenLiveApp(app.id)}
-              title={`Ouvrir ${app.title} dans B.O.C`}
-              aria-label={`Ouvrir ${app.title} dans B.O.C`}
-              className={`group relative aspect-square w-full rounded-[22%] border overflow-hidden shadow-sm hover:shadow-md hover:-translate-y-0.5 active:translate-y-0 transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 ${app.btnBgClass}`}
-            >
-              <img
-                src={app.iconSrc}
-                alt={app.title}
-                referrerPolicy="no-referrer"
-                className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-200"
-              />
-            </button>
-          ))}
-        </div>
+        {visibleQuickApps.length > 0 ? (
+          <div className="grid grid-cols-3 gap-3 sm:gap-4 max-w-md sm:max-w-[420px]">
+            {visibleQuickApps.map((app) => (
+              <button
+                key={app.id}
+                type="button"
+                onClick={() => onOpenLiveApp(app.id)}
+                title={`Ouvrir ${app.title} dans B.O.C`}
+                aria-label={`Ouvrir ${app.title} dans B.O.C`}
+                className={`group relative aspect-square w-full rounded-[22%] border overflow-hidden shadow-sm hover:shadow-md hover:-translate-y-0.5 active:translate-y-0 transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 ${app.btnBgClass}`}
+              >
+                <img
+                  src={app.iconSrc}
+                  alt={app.title}
+                  referrerPolicy="no-referrer"
+                  className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-200"
+                />
+              </button>
+            ))}
+          </div>
+        ) : (
+          <div className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900">
+            Aucune des 3 applications n’est activée pour ce compte dans B.O.C. Contactez un administrateur.
+          </div>
+        )}
       </section>
 
       <section className="grid grid-cols-1 lg:grid-cols-3 gap-5">

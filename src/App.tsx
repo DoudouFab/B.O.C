@@ -38,6 +38,8 @@ import {
   PROJECT_COLOR_PALETTE,
 } from './data/initialData';
 import {
+  AccessControlEntry,
+  AccessRole,
   CalendarEntry,
   ControllerProfile,
   ModuleTab,
@@ -45,6 +47,14 @@ import {
   Project,
   TodoItem,
 } from './types';
+import {
+  computeAllowedApps,
+  isAccessEntryAdmin,
+  isAccessEntryAuthorized,
+  isRootAdminEmail,
+  normalizeAccessEmail,
+  ROOT_ADMIN_CONFIGS,
+} from './utils/accessControl';
 import { LoginGate } from './components/LoginGate';
 import { Sidebar } from './components/Sidebar';
 import { OverviewView } from './components/OverviewView';
@@ -107,6 +117,11 @@ const safeHexColor = (val: unknown, fallback: string): string => {
 export default function App() {
   const [authReady, setAuthReady] = useState(false);
   const [user, setUser] = useState<User | null>(null);
+  const [accessChecked, setAccessChecked] = useState(false);
+  const [ownAccessEntry, setOwnAccessEntry] = useState<AccessControlEntry | null>(
+    null
+  );
+  const [accessEntries, setAccessEntries] = useState<AccessControlEntry[]>([]);
   const [controller, setController] = useState<ControllerProfile | null>(null);
   const [loadingProfile, setLoadingProfile] = useState(false);
   const [profileError, setProfileError] = useState<string | null>(null);
@@ -126,6 +141,19 @@ export default function App() {
   const syncPayloadRef = useRef<(raw: unknown) => Promise<void>>(async () => {});
   const syncLockRef = useRef<Promise<void>>(Promise.resolve());
   const liveIframeRef = useRef<HTMLIFrameElement | null>(null);
+
+  const userEmailNormalized = normalizeAccessEmail(user?.email);
+  const isAuthorizedUser = Boolean(
+    user &&
+      accessChecked &&
+      isAccessEntryAuthorized(ownAccessEntry, userEmailNormalized)
+  );
+  const isAdminUser = Boolean(
+    user &&
+      accessChecked &&
+      isAccessEntryAdmin(ownAccessEntry, userEmailNormalized)
+  );
+  const allowedApps = computeAllowedApps(ownAccessEntry, userEmailNormalized);
 
   const showNotice = (msg: string) => {
     setNotice(msg);
@@ -198,6 +226,9 @@ export default function App() {
       setAuthReady(true);
 
       if (!nextUser) {
+        setAccessChecked(false);
+        setOwnAccessEntry(null);
+        setAccessEntries([]);
         setController(null);
         setProjects([]);
         setTodos([]);
@@ -210,10 +241,76 @@ export default function App() {
 
       setLoadingProfile(true);
       setProfileError(null);
+      setAccessChecked(false);
       const uid = nextUser.uid;
-      const controllerRef = doc(db, 'controllers', uid);
+      const normalizedEmail = normalizeAccessEmail(nextUser.email);
+      const isRoot = isRootAdminEmail(normalizedEmail);
 
       try {
+        let fetchedEntry: AccessControlEntry | null = null;
+        if (normalizedEmail) {
+          try {
+            const accessSnap = await getDoc(
+              doc(db, 'accessControl', normalizedEmail)
+            );
+            if (accessSnap.exists()) {
+              const ad = accessSnap.data();
+              fetchedEntry = {
+                email: ad.email || normalizedEmail,
+                displayName: ad.displayName || normalizedEmail,
+                role: ad.role === 'admin' ? 'admin' : 'controller',
+                enabled: Boolean(ad.enabled),
+                allowJtd: ad.allowJtd !== false,
+                allowInasep: ad.allowInasep !== false,
+                allowSitesnap: ad.allowSitesnap !== false,
+                updatedByEmail: ad.updatedByEmail || normalizedEmail,
+                isRootAdmin: isRootAdminEmail(normalizedEmail),
+              };
+            }
+          } catch (accessErr) {
+            if (!isRoot) {
+              throw accessErr;
+            }
+          }
+        }
+
+        setOwnAccessEntry(fetchedEntry);
+        setAccessChecked(true);
+
+        if (!isAccessEntryAuthorized(fetchedEntry, normalizedEmail)) {
+          setController(null);
+          setLoadingProfile(false);
+          return;
+        }
+
+        if (isRoot) {
+          await Promise.all(
+            ROOT_ADMIN_CONFIGS.map(async (cfg) => {
+              try {
+                const ref = doc(db, 'accessControl', cfg.email);
+                const existing = await getDoc(ref);
+                if (!existing.exists()) {
+                  await setDoc(ref, {
+                    email: cfg.email,
+                    displayName: cfg.displayName,
+                    role: 'admin',
+                    enabled: true,
+                    allowJtd: true,
+                    allowInasep: true,
+                    allowSitesnap: true,
+                    updatedByEmail: normalizedEmail,
+                    createdAt: serverTimestamp(),
+                    updatedAt: serverTimestamp(),
+                  });
+                }
+              } catch {
+                // Non bloquant : les règles Firestore protègent déjà les admins racines
+              }
+            })
+          );
+        }
+
+        const controllerRef = doc(db, 'controllers', uid);
         const snap = await getDoc(controllerRef);
         if (!snap.exists()) {
           const email = nextUser.email ?? 'controleur@inasep.local';
@@ -322,7 +419,104 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (!authReady || !user) return;
+    if (!authReady || !user || !userEmailNormalized) return;
+
+    const path = `accessControl/${userEmailNormalized}`;
+    const unsubOwnAccess = onSnapshot(
+      doc(db, 'accessControl', userEmailNormalized),
+      (snap) => {
+        if (snap.exists()) {
+          const ad = snap.data();
+          setOwnAccessEntry({
+            email: ad.email || userEmailNormalized,
+            displayName: ad.displayName || userEmailNormalized,
+            role: ad.role === 'admin' ? 'admin' : 'controller',
+            enabled: Boolean(ad.enabled),
+            allowJtd: ad.allowJtd !== false,
+            allowInasep: ad.allowInasep !== false,
+            allowSitesnap: ad.allowSitesnap !== false,
+            updatedByEmail: ad.updatedByEmail || userEmailNormalized,
+            isRootAdmin: isRootAdminEmail(userEmailNormalized),
+          });
+        } else {
+          setOwnAccessEntry(null);
+        }
+        setAccessChecked(true);
+      },
+      (error) => {
+        if (!isRootAdminEmail(userEmailNormalized)) {
+          handleFirestoreError(error, OperationType.GET, path);
+        }
+      }
+    );
+
+    return () => unsubOwnAccess();
+  }, [authReady, user, userEmailNormalized]);
+
+  useEffect(() => {
+    if (!authReady || !user || !isAdminUser) {
+      setAccessEntries([]);
+      return;
+    }
+
+    const unsubAllAccess = onSnapshot(
+      collection(db, 'accessControl'),
+      (snap) => {
+        const byEmail = new Map<string, AccessControlEntry>();
+        ROOT_ADMIN_CONFIGS.forEach((cfg) => {
+          byEmail.set(cfg.email, {
+            email: cfg.email,
+            displayName: cfg.displayName,
+            role: 'admin',
+            enabled: true,
+            allowJtd: true,
+            allowInasep: true,
+            allowSitesnap: true,
+            updatedByEmail: cfg.email,
+            isRootAdmin: true,
+          });
+        });
+
+        snap.docs.forEach((d) => {
+          const ad = d.data();
+          const email = normalizeAccessEmail(ad.email || d.id);
+          const isRoot = isRootAdminEmail(email);
+          byEmail.set(email, {
+            email,
+            displayName: ad.displayName || email,
+            role: isRoot || ad.role === 'admin' ? 'admin' : 'controller',
+            enabled: isRoot ? true : Boolean(ad.enabled),
+            allowJtd: isRoot ? true : ad.allowJtd !== false,
+            allowInasep: isRoot ? true : ad.allowInasep !== false,
+            allowSitesnap: isRoot ? true : ad.allowSitesnap !== false,
+            updatedByEmail: ad.updatedByEmail || email,
+            isRootAdmin: isRoot,
+          });
+        });
+
+        const sorted = Array.from(byEmail.values()).sort((a, b) => {
+          if (Boolean(a.isRootAdmin) !== Boolean(b.isRootAdmin)) {
+            return a.isRootAdmin ? -1 : 1;
+          }
+          return a.email.localeCompare(b.email, 'fr');
+        });
+        setAccessEntries(sorted);
+      },
+      (error) =>
+        handleFirestoreError(error, OperationType.LIST, 'accessControl')
+    );
+
+    return () => unsubAllAccess();
+  }, [authReady, user, isAdminUser]);
+
+  useEffect(() => {
+    if (liveAppId && !allowedApps[liveAppId]) {
+      setLiveAppId(null);
+    }
+  }, [liveAppId, allowedApps.jtd, allowedApps.inasep, allowedApps.sitesnap]);
+
+  useEffect(() => {
+    if (!authReady || !user || !accessChecked || !isAuthorizedUser) return;
     const uid = user.uid;
 
     const unsubProfile = onSnapshot(
@@ -516,7 +710,7 @@ export default function App() {
       unsubCalendar();
       unsubNotebooks();
     };
-  }, [authReady, user]);
+  }, [authReady, user, accessChecked, isAuthorizedUser]);
 
   useEffect(() => {
     if (!authReady || !user) return;
@@ -549,7 +743,7 @@ export default function App() {
     return () => window.removeEventListener('message', onMessage);
   }, [authReady, user]);
 
-  if (!authReady || (user && loadingProfile && !profileError)) {
+  if (!authReady || (user && (!accessChecked || (loadingProfile && !profileError && isAuthorizedUser)))) {
     return (
       <div className="min-h-screen bg-gradient-to-br from-[#071430] via-[#0B1F4D] to-[#08173A] flex flex-col items-center justify-center gap-4 p-6">
         <div className="w-16 h-16 rounded-2xl overflow-hidden ring-2 ring-cyan-400/45 shadow-xl">
@@ -562,6 +756,50 @@ export default function App() {
         </div>
         <div className="text-sm font-medium text-sky-100">
           Chargement de B.O.C...
+        </div>
+      </div>
+    );
+  }
+
+  if (user && accessChecked && !isAuthorizedUser) {
+    const isBlocked = Boolean(ownAccessEntry && !ownAccessEntry.enabled);
+    return (
+      <div className="min-h-screen bg-gradient-to-br from-[#071430] via-[#0E275E] to-[#081A42] flex items-center justify-center p-6">
+        <div className="max-w-md w-full bg-white rounded-2xl shadow-2xl border border-white/20 p-7 space-y-5 text-center">
+          <div className="w-14 h-14 mx-auto rounded-2xl overflow-hidden ring-2 ring-red-200 shadow-md bg-[#052BB8]">
+            <img
+              src="src/assets/images/boc_logo_emblem_flashy.png"
+              alt="Logo B.O.C"
+              referrerPolicy="no-referrer"
+              className="w-full h-full object-cover"
+            />
+          </div>
+          <div className="space-y-1.5">
+            <h1 className="text-lg font-bold text-slate-900">
+              {isBlocked
+                ? 'Accès B.O.C suspendu'
+                : 'Accès B.O.C non autorisé'}
+            </h1>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              Le compte{' '}
+              <span className="font-mono font-semibold text-slate-900">
+                {user.email}
+              </span>{' '}
+              {isBlocked
+                ? 'a été temporairement bloqué par un administrateur.'
+                : 'n’est pas encore autorisé dans les paramètres d’accès B.O.C.'}
+            </p>
+            <p className="text-[11px] text-slate-500">
+              Demandez à un administrateur ({ROOT_ADMIN_CONFIGS.map((c) => c.email).join(' / ')}) d’activer cette adresse dans B.O.C → Paramètres → Gestion des accès.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => void signOut(auth)}
+            className="w-full px-4 py-2.5 rounded-xl bg-gradient-to-r from-blue-700 to-sky-600 text-xs font-semibold text-white hover:from-blue-800 hover:to-sky-700 shadow-sm transition-all"
+          >
+            Changer de compte / Se déconnecter
+          </button>
         </div>
       </div>
     );
@@ -1717,6 +1955,59 @@ export default function App() {
     }
   };
 
+  const handleUpsertAccessEntry = async (entry: {
+    email: string;
+    displayName: string;
+    role: AccessRole;
+    enabled: boolean;
+    allowJtd: boolean;
+    allowInasep: boolean;
+    allowSitesnap: boolean;
+  }) => {
+    const targetEmail = normalizeAccessEmail(entry.email);
+    const path = `accessControl/${targetEmail}`;
+    const isRoot = isRootAdminEmail(targetEmail);
+    const actorEmail = userEmailNormalized || controller.email;
+    try {
+      const ref = doc(db, 'accessControl', targetEmail);
+      const snap = await getDoc(ref);
+      const payload = {
+        displayName: (entry.displayName || targetEmail).trim().slice(0, 120),
+        role: isRoot ? 'admin' : entry.role,
+        enabled: isRoot ? true : Boolean(entry.enabled),
+        allowJtd: isRoot ? true : Boolean(entry.allowJtd),
+        allowInasep: isRoot ? true : Boolean(entry.allowInasep),
+        allowSitesnap: isRoot ? true : Boolean(entry.allowSitesnap),
+        updatedByEmail: actorEmail,
+        updatedAt: serverTimestamp(),
+      };
+      if (snap.exists()) {
+        await updateDoc(ref, payload);
+      } else {
+        await setDoc(ref, {
+          email: targetEmail,
+          ...payload,
+          createdAt: serverTimestamp(),
+        });
+      }
+      showNotice(`Accès mis à jour pour ${targetEmail}.`);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, path);
+    }
+  };
+
+  const handleDeleteAccessEntry = async (email: string) => {
+    const targetEmail = normalizeAccessEmail(email);
+    if (isRootAdminEmail(targetEmail)) return;
+    const path = `accessControl/${targetEmail}`;
+    try {
+      await deleteDoc(doc(db, 'accessControl', targetEmail));
+      showNotice(`Accès retiré pour ${targetEmail}.`);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, path);
+    }
+  };
+
   const handleRestoreBackup = async (
     file: File
   ): Promise<{ ok: boolean; message: string }> => {
@@ -2313,11 +2604,16 @@ export default function App() {
               title={getLiveAppInfo(liveAppId).title}
               url={getLiveAppInfo(liveAppId).url}
               iframeRef={liveAppId === 'inasep' ? liveIframeRef : undefined}
+              allowedApps={allowedApps}
               onBackHome={() => {
                 setLiveAppId(null);
                 setActiveTab('overview');
               }}
-              onSwitchApp={(nextId) => setLiveAppId(nextId)}
+              onSwitchApp={(nextId) => {
+                if (allowedApps[nextId]) {
+                  setLiveAppId(nextId);
+                }
+              }}
             />
           ) : (
             <>
@@ -2329,11 +2625,20 @@ export default function App() {
                   todos={filterByProject(todos)}
                   calendarEntries={filterByProject(calendarEntries)}
                   notebooks={filterByProject(notebooks)}
+                  allowedApps={allowedApps}
                   onNavigate={(tab) => {
                     setLiveAppId(null);
                     setActiveTab(tab);
                   }}
-                  onOpenLiveApp={(appId) => setLiveAppId(appId)}
+                  onOpenLiveApp={(appId) => {
+                    if (allowedApps[appId]) {
+                      setLiveAppId(appId);
+                    } else {
+                      showNotice(
+                        'Cette application n’est pas autorisée pour votre compte.'
+                      );
+                    }
+                  }}
                   onChangeProjectColor={handleChangeProjectColor}
                   onUpsertProject={handleUpsertProject}
                   onDeleteProject={handleDeleteProject}
@@ -2399,6 +2704,10 @@ export default function App() {
               {activeTab === 'connector' && (
                 <AppsConnectorView
                   controller={controller}
+                  isAdmin={isAdminUser}
+                  accessEntries={accessEntries}
+                  onUpsertAccessEntry={handleUpsertAccessEntry}
+                  onDeleteAccessEntry={handleDeleteAccessEntry}
                   onLockLinks={handleLockLinks}
                   onSaveCalendarInviteEmails={handleSaveCalendarInviteEmails}
                   onExportBackup={handleExportBackup}

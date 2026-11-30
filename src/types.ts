@@ -6,6 +6,27 @@ export type ModuleTab =
   | 'notes'
   | 'connector';
 
+export type AccessRole = 'admin' | 'controller';
+export type AppPermissionKey = 'jtd' | 'inasep' | 'sitesnap';
+
+export interface AllowedAppsMap {
+  jtd: boolean;
+  inasep: boolean;
+  sitesnap: boolean;
+}
+
+export interface AccessControlEntry {
+  email: string;
+  displayName: string;
+  role: AccessRole;
+  enabled: boolean;
+  allowJtd: boolean;
+  allowInasep: boolean;
+  allowSitesnap: boolean;
+  updatedByEmail: string;
+  isRootAdmin?: boolean;
+}
+
 export interface ControllerProfile {
   uid: string;
   email: string;
