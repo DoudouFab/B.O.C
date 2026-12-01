@@ -7,9 +7,11 @@ import {
   CloudRain,
   Download,
   ExternalLink,
+  Flag,
   Mail,
   MapPin,
   Plus,
+  Repeat,
   Send,
   Trash2,
   Upload,
@@ -19,6 +21,11 @@ import { PROJECT_COLOR_PALETTE } from '../data/initialData';
 import { CalendarEntry, CalendarViewMode, Project } from '../types';
 import { getCachedCalendarAccessToken } from '../firebase';
 import { sendGoogleCalendarInvites } from '../utils/googleCalendarInvite';
+import {
+  getWalloonHolidayByDate,
+  isWalloonHolidayDate,
+  WalloonHoliday,
+} from '../utils/walloonHolidays';
 
 interface CalendarViewProps {
   projects: Project[];
@@ -36,6 +43,17 @@ interface CalendarViewProps {
     durationMinutes: number;
     location: string;
   }) => Promise<string | void>;
+  onAddAnnotationSeries?: (
+    entry: {
+      projectId: string;
+      title: string;
+      details: string;
+      startTime: string;
+      durationMinutes: number;
+      location: string;
+    },
+    dates: string[]
+  ) => Promise<number | void>;
   onUpdateEntry: (
     id: string,
     patch: Partial<
@@ -160,6 +178,120 @@ const escapeIcsText = (str: string): string =>
     .replace(/,/g, '\\,')
     .replace(/;/g, '\\;');
 
+type RecurrenceFrequency =
+  | 'none'
+  | 'daily_weekdays'
+  | 'daily'
+  | 'weekly'
+  | 'biweekly'
+  | 'monthly'
+  | 'yearly';
+
+type RecurrenceEndMode = 'count' | 'until';
+
+const MAX_RECURRENCE_OCCURRENCES = 52;
+
+const RECURRENCE_LABELS: Record<RecurrenceFrequency, string> = {
+  none: 'Aucune (événement unique)',
+  daily_weekdays: 'Jours ouvrables (lun–ven)',
+  daily: 'Tous les jours',
+  weekly: 'Toutes les semaines',
+  biweekly: 'Toutes les 2 semaines',
+  monthly: 'Tous les mois',
+  yearly: 'Tous les ans',
+};
+
+const addMonthsClamped = (base: Date, months: number): Date => {
+  const targetMonthIndex = base.getMonth() + months;
+  const targetYear = base.getFullYear() + Math.floor(targetMonthIndex / 12);
+  const normalizedMonth = ((targetMonthIndex % 12) + 12) % 12;
+  const maxDay = new Date(targetYear, normalizedMonth + 1, 0).getDate();
+  return new Date(targetYear, normalizedMonth, Math.min(base.getDate(), maxDay));
+};
+
+const generateRecurringDates = (
+  startDateStr: string,
+  freq: RecurrenceFrequency,
+  endMode: RecurrenceEndMode,
+  count: number,
+  untilDateStr: string,
+  skipHolidays: boolean
+): string[] => {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(startDateStr)) return [];
+  if (freq === 'none') return [startDateStr];
+
+  const start = parseDateStr(startDateStr);
+  const maxCount =
+    endMode === 'count'
+      ? Math.max(1, Math.min(MAX_RECURRENCE_OCCURRENCES, Math.round(count) || 1))
+      : MAX_RECURRENCE_OCCURRENCES;
+  const untilLimit =
+    endMode === 'until' && /^\d{4}-\d{2}-\d{2}$/.test(untilDateStr)
+      ? untilDateStr
+      : null;
+
+  const results: string[] = [];
+  let step = 0;
+  let guard = 0;
+
+  while (results.length < maxCount && guard < 1500) {
+    guard += 1;
+    let candidate: Date;
+    if (freq === 'daily' || freq === 'daily_weekdays') {
+      candidate = new Date(start.getFullYear(), start.getMonth(), start.getDate() + step);
+    } else if (freq === 'weekly') {
+      candidate = new Date(start.getFullYear(), start.getMonth(), start.getDate() + step * 7);
+    } else if (freq === 'biweekly') {
+      candidate = new Date(start.getFullYear(), start.getMonth(), start.getDate() + step * 14);
+    } else if (freq === 'monthly') {
+      candidate = addMonthsClamped(start, step);
+    } else {
+      candidate = addMonthsClamped(start, step * 12);
+    }
+
+    step += 1;
+    const iso = formatDateStr(candidate);
+    if (untilLimit && iso > untilLimit) break;
+
+    const dow = candidate.getDay();
+    if (freq === 'daily_weekdays' && (dow === 0 || dow === 6)) {
+      continue;
+    }
+    if (skipHolidays && results.length > 0 && isWalloonHolidayDate(iso)) {
+      continue;
+    }
+    results.push(iso);
+  }
+
+  return results.length > 0 ? results : [startDateStr];
+};
+
+const buildRRuleString = (
+  freq: RecurrenceFrequency,
+  occurrencesCount: number
+): string | null => {
+  if (freq === 'none' || occurrencesCount <= 1) return null;
+  if (freq === 'daily') return `RRULE:FREQ=DAILY;COUNT=${occurrencesCount}`;
+  if (freq === 'daily_weekdays') {
+    return `RRULE:FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR;COUNT=${occurrencesCount}`;
+  }
+  if (freq === 'weekly') return `RRULE:FREQ=WEEKLY;COUNT=${occurrencesCount}`;
+  if (freq === 'biweekly') return `RRULE:FREQ=WEEKLY;INTERVAL=2;COUNT=${occurrencesCount}`;
+  if (freq === 'monthly') return `RRULE:FREQ=MONTHLY;COUNT=${occurrencesCount}`;
+  if (freq === 'yearly') return `RRULE:FREQ=YEARLY;COUNT=${occurrencesCount}`;
+  return null;
+};
+
+const getHolidayCategoryLabel = (holiday: WalloonHoliday): string => {
+  if (holiday.category === 'king') {
+    return 'Fête du Roi (15 nov. — considéré comme jour férié)';
+  }
+  if (holiday.category === 'walloon') {
+    return 'Jour férié wallon (Fédération Wallonie-Bruxelles)';
+  }
+  return 'Jour férié légal (Belgique / Wallonie)';
+};
+
 export const CalendarView: React.FC<CalendarViewProps> = ({
   projects,
   entries,
@@ -168,6 +300,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
   controllerName,
   controllerEmail,
   onAddAnnotation,
+  onAddAnnotationSeries,
   onUpdateEntry,
   onDeleteEntry,
   onChangeProjectColor,
@@ -182,6 +315,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
   const [editingColorFor, setEditingColorFor] = useState<string | null>(null);
 
   const [selectedEntryId, setSelectedEntryId] = useState<string | null>(null);
+  const [selectedHoliday, setSelectedHoliday] = useState<WalloonHoliday | null>(null);
   const [creatingNewEvent, setCreatingNewEvent] = useState(false);
   const [editTitle, setEditTitle] = useState('');
   const [editProjectId, setEditProjectId] = useState('general');
@@ -190,6 +324,13 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
   const [editDurationMinutes, setEditDurationMinutes] = useState(60);
   const [editLocation, setEditLocation] = useState('');
   const [editDetails, setEditDetails] = useState('');
+  const [recurrenceFreq, setRecurrenceFreq] =
+    useState<RecurrenceFrequency>('none');
+  const [recurrenceEndMode, setRecurrenceEndMode] =
+    useState<RecurrenceEndMode>('count');
+  const [recurrenceCount, setRecurrenceCount] = useState<number>(6);
+  const [recurrenceUntil, setRecurrenceUntil] = useState<string>('');
+  const [skipWalloonHolidays, setSkipWalloonHolidays] = useState<boolean>(false);
   const [selectedInviteEmails, setSelectedInviteEmails] = useState<string[]>([]);
   const [autoSendInvite, setAutoSendInvite] = useState(true);
   const [savingEntry, setSavingEntry] = useState(false);
@@ -202,6 +343,8 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
     attendeeEmails: string[];
     date: string;
     startTime: string;
+    occurrencesCount?: number;
+    rrule?: string | null;
   } | null>(null);
   const [sendingInvite, setSendingInvite] = useState(false);
   const [inviteError, setInviteError] = useState<string | null>(null);
@@ -227,11 +370,15 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
     ? entries.find((e) => e.id === selectedEntryId) ?? null
     : null;
   const isEventModalOpen =
-    creatingNewEvent || Boolean(selectedEntry) || Boolean(pendingInviteConfirm);
+    creatingNewEvent ||
+    Boolean(selectedEntry) ||
+    Boolean(selectedHoliday) ||
+    Boolean(pendingInviteConfirm);
 
   useEffect(() => {
     if (selectedEntry) {
       setCreatingNewEvent(false);
+      setSelectedHoliday(null);
       setEditTitle(selectedEntry.title);
       setEditProjectId(selectedEntry.projectId || 'general');
       setEditDate(selectedEntry.date);
@@ -239,6 +386,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
       setEditDurationMinutes(selectedEntry.durationMinutes ?? 60);
       setEditLocation(selectedEntry.location || '');
       setEditDetails(selectedEntry.details || '');
+      setRecurrenceFreq('none');
       setSelectedInviteEmails(calendarInviteEmails);
       setAutoSendInvite(calendarInviteEmails.length > 0);
       setPendingInviteConfirm(null);
@@ -254,6 +402,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
           setShowManualProjectModal(false);
         } else {
           setSelectedEntryId(null);
+          setSelectedHoliday(null);
           setCreatingNewEvent(false);
         }
       }
@@ -297,6 +446,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
 
   const openNewEventModal = (date = anchorDate, startTime = '09:00') => {
     setSelectedEntryId(null);
+    setSelectedHoliday(null);
     setCreatingNewEvent(true);
     setEditTitle('');
     setEditProjectId(projects[0]?.id ?? 'general');
@@ -305,6 +455,11 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
     setEditDurationMinutes(60);
     setEditLocation('');
     setEditDetails('');
+    setRecurrenceFreq('none');
+    setRecurrenceEndMode('count');
+    setRecurrenceCount(6);
+    setRecurrenceUntil(formatDateStr(addMonthsClamped(parseDateStr(date), 3)));
+    setSkipWalloonHolidays(false);
     setSelectedInviteEmails(calendarInviteEmails);
     setAutoSendInvite(calendarInviteEmails.length > 0);
     setPendingInviteConfirm(null);
@@ -357,10 +512,22 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
 
   const closeEventModal = () => {
     setSelectedEntryId(null);
+    setSelectedHoliday(null);
     setCreatingNewEvent(false);
     setPendingInviteConfirm(null);
     setInviteError(null);
   };
+
+  const plannedDates = creatingNewEvent
+    ? generateRecurringDates(
+        editDate,
+        recurrenceFreq,
+        recurrenceEndMode,
+        recurrenceCount,
+        recurrenceUntil,
+        skipWalloonHolidays
+      )
+    : [editDate];
 
   const handleSaveModalEntry = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -370,15 +537,27 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
     setInviteError(null);
     try {
       if (creatingNewEvent) {
-        await onAddAnnotation({
+        const basePayload = {
           title: editTitle.trim(),
           projectId: editProjectId || 'general',
-          date: editDate,
           startTime: editStartTime,
           durationMinutes: Math.max(0, Number(editDurationMinutes) || 60),
           location: editLocation.trim(),
           details: editDetails.trim(),
-        });
+        };
+
+        if (plannedDates.length > 1 && onAddAnnotationSeries) {
+          await onAddAnnotationSeries(basePayload, plannedDates);
+        } else if (plannedDates.length > 1) {
+          for (const dt of plannedDates) {
+            await onAddAnnotation({ ...basePayload, date: dt });
+          }
+        } else {
+          await onAddAnnotation({
+            ...basePayload,
+            date: plannedDates[0] || editDate,
+          });
+        }
       } else if (selectedEntry) {
         await onUpdateEntry(selectedEntry.id, {
           title: editTitle.trim(),
@@ -393,6 +572,10 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
 
       if (autoSendInvite && selectedInviteEmails.length > 0) {
         const preview = buildInviteLinks();
+        const rrule =
+          creatingNewEvent && recurrenceFreq !== 'none' && !skipWalloonHolidays
+            ? buildRRuleString(recurrenceFreq, plannedDates.length)
+            : null;
         setCreatingNewEvent(false);
         setSelectedEntryId(null);
         setPendingInviteConfirm({
@@ -402,8 +585,10 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
           start: preview.start,
           end: preview.end,
           attendeeEmails: [...selectedInviteEmails],
-          date: editDate,
+          date: plannedDates[0] || editDate,
           startTime: editStartTime,
+          occurrencesCount: plannedDates.length,
+          rrule,
         });
       } else {
         setCreatingNewEvent(false);
@@ -426,6 +611,9 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
         start: pendingInviteConfirm.start,
         end: pendingInviteConfirm.end,
         attendeeEmails: pendingInviteConfirm.attendeeEmails,
+        recurrence: pendingInviteConfirm.rrule
+          ? [pendingInviteConfirm.rrule]
+          : undefined,
       });
       onNotify?.(
         `Invitation envoyée depuis ${res.organizerEmail || controllerEmail} à ${res.attendeesCount} destinataire(s).`
@@ -525,6 +713,10 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
       (em) =>
         `ATTENDEE;CN=${escapeIcsText(em)};ROLE=REQ-PARTICIPANT;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:${em}`
     );
+    const rrule =
+      creatingNewEvent && recurrenceFreq !== 'none' && !skipWalloonHolidays
+        ? buildRRuleString(recurrenceFreq, plannedDates.length)
+        : null;
 
     const lines = [
       'BEGIN:VCALENDAR',
@@ -537,6 +729,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
       `DTSTAMP:${nowStamp}`,
       `DTSTART:${toCompactStamp(start)}`,
       `DTEND:${toCompactStamp(end)}`,
+      ...(rrule ? [rrule] : []),
       `SUMMARY:${escapeIcsText(fullTitle)}`,
       `DESCRIPTION:${escapeIcsText(detailsLines)}`,
       ...(editLocation.trim()
@@ -640,9 +833,32 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
     );
   };
 
+  const renderHolidayChip = (holiday: WalloonHoliday) => (
+    <button
+      key={`jf-${holiday.date}`}
+      type="button"
+      onClick={(e) => {
+        e.stopPropagation();
+        setSelectedEntryId(null);
+        setCreatingNewEvent(false);
+        setSelectedHoliday(holiday);
+      }}
+      title={`${holiday.name} — ${getHolidayCategoryLabel(holiday)}`}
+      className="w-full text-left rounded-md px-2 py-1 text-[11px] leading-tight transition-opacity hover:opacity-90 flex items-center gap-1.5 border border-rose-300 bg-rose-100/85 text-rose-950"
+    >
+      <Flag className="w-3 h-3 shrink-0 text-rose-600" />
+      <span className="truncate font-semibold">
+        {holiday.category === 'king'
+          ? 'JF · Fête du Roi'
+          : `JF · ${holiday.name}`}
+      </span>
+    </button>
+  );
+
+  const anchorHoliday = getWalloonHolidayByDate(anchorDate);
   const dayAllDayEntries = entriesForDate(anchorDate).filter(isAllDayEntry);
-  const weekHasAnyAllDay = weekDates.some((d) =>
-    entriesForDate(d).some(isAllDayEntry)
+  const weekHasAnyAllDay = weekDates.some(
+    (d) => Boolean(getWalloonHolidayByDate(d)) || entriesForDate(d).some(isAllDayEntry)
   );
 
   const invitePreview =
@@ -760,6 +976,14 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
           <Plus className="w-3.5 h-3.5" />
           <span>Nouveau chantier manuel</span>
         </button>
+
+        <span
+          className="ml-auto inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-rose-200 bg-rose-50 text-[11px] font-medium text-rose-800 whitespace-nowrap"
+          title="Les 10 jours fériés belges, la Fête de la Fédération Wallonie-Bruxelles (27/09) et la Fête du Roi (15/11) sont pré-encodés chaque année."
+        >
+          <Flag className="w-3 h-3 text-rose-600 shrink-0" />
+          <span>JF wallons + Fête du Roi (15/11) pré-encodés</span>
+        </span>
       </div>
 
       <div className="bg-white border border-slate-200/90 rounded-2xl shadow-xs overflow-hidden">
@@ -843,6 +1067,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
 
                 const dayNum = Number(dateStr.slice(8, 10));
                 const dayEntries = entriesForDate(dateStr);
+                const holiday = getWalloonHolidayByDate(dateStr);
                 const isSelected = dateStr === anchorDate;
                 const isToday = dateStr === todayStr;
 
@@ -854,6 +1079,8 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                     className={`group min-h-14 sm:min-h-28 p-1 sm:p-2 flex flex-col gap-1 transition-colors cursor-pointer ${
                       isSelected
                         ? 'bg-blue-50/70 ring-1 ring-inset ring-blue-500/40'
+                        : holiday
+                        ? 'bg-rose-50/45 hover:bg-rose-50/75'
                         : 'hover:bg-slate-50/80'
                     }`}
                   >
@@ -862,6 +1089,8 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                         className={`text-xs font-mono tabular-nums w-6 h-6 flex items-center justify-center rounded ${
                           isToday
                             ? 'bg-blue-700 text-white font-semibold'
+                            : holiday
+                            ? 'text-rose-800 font-bold'
                             : isSelected
                             ? 'text-blue-800 font-bold'
                             : 'text-slate-700'
@@ -884,7 +1113,13 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                     </div>
 
                     <div className="flex sm:hidden flex-wrap gap-1 px-0.5 pt-0.5">
-                      {dayEntries.slice(0, 4).map((ev) => {
+                      {holiday && (
+                        <span
+                          className="w-2 h-2 rounded-full bg-rose-600"
+                          title={holiday.name}
+                        />
+                      )}
+                      {dayEntries.slice(0, holiday ? 3 : 4).map((ev) => {
                         const proj = getProject(ev.projectId);
                         return (
                           <span
@@ -894,14 +1129,15 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                           />
                         );
                       })}
-                      {dayEntries.length > 4 && (
+                      {dayEntries.length > (holiday ? 3 : 4) && (
                         <span className="text-[9px] font-mono text-slate-500 leading-none">
-                          +{dayEntries.length - 4}
+                          +{dayEntries.length - (holiday ? 3 : 4)}
                         </span>
                       )}
                     </div>
 
                     <div className="hidden sm:block space-y-1 w-full">
+                      {holiday && renderHolidayChip(holiday)}
                       {dayEntries.map((ev) => renderEventChip(ev, true))}
                     </div>
                   </div>
@@ -916,7 +1152,8 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                     Journée du <span className="font-mono">{anchorDate}</span>
                   </div>
                   <div className="text-[11px] text-slate-500">
-                    {entriesForDate(anchorDate).length} élément(s)
+                    {entriesForDate(anchorDate).length + (anchorHoliday ? 1 : 0)}{' '}
+                    élément(s)
                   </div>
                 </div>
                 <button
@@ -930,6 +1167,23 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
               </div>
 
               <div className="space-y-2">
+                {anchorHoliday && (
+                  <button
+                    type="button"
+                    onClick={() => setSelectedHoliday(anchorHoliday)}
+                    className="w-full text-left rounded-lg bg-rose-50 border border-rose-300 p-3 flex items-start gap-2.5"
+                  >
+                    <Flag className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold text-rose-950 truncate">
+                        JF · {anchorHoliday.name}
+                      </div>
+                      <div className="text-[11px] text-rose-800 mt-0.5">
+                        {getHolidayCategoryLabel(anchorHoliday)}
+                      </div>
+                    </div>
+                  </button>
+                )}
                 {entriesForDate(anchorDate).map((ev) => {
                   const proj = getProject(ev.projectId);
                   const color = proj?.color ?? '#334155';
@@ -966,7 +1220,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                     </button>
                   );
                 })}
-                {entriesForDate(anchorDate).length === 0 && (
+                {entriesForDate(anchorDate).length === 0 && !anchorHoliday && (
                   <p className="text-xs text-slate-500">
                     Aucun événement ce jour. Appuyez sur Ajouter pour créer une note.
                   </p>
@@ -981,12 +1235,17 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
             <div className="md:hidden divide-y divide-slate-100">
               {weekDates.map((dStr, i) => {
                 const dayEvs = entriesForDate(dStr);
+                const holiday = getWalloonHolidayByDate(dStr);
                 const isToday = dStr === todayStr;
                 return (
                   <div
                     key={`mob-wk-${dStr}`}
                     className={`p-4 space-y-2.5 ${
-                      isToday ? 'bg-blue-50/35' : ''
+                      isToday
+                        ? 'bg-blue-50/35'
+                        : holiday
+                        ? 'bg-rose-50/40'
+                        : ''
                     }`}
                   >
                     <div className="flex items-center justify-between">
@@ -1017,8 +1276,9 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                       </button>
                     </div>
                     <div className="space-y-1.5">
+                      {holiday && renderHolidayChip(holiday)}
                       {dayEvs.map((ev) => renderEventChip(ev))}
-                      {dayEvs.length === 0 && (
+                      {dayEvs.length === 0 && !holiday && (
                         <p className="text-xs text-slate-400">Rien de prévu</p>
                       )}
                     </div>
@@ -1035,6 +1295,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                   </div>
                   {weekDates.map((dStr, i) => {
                     const isToday = dStr === todayStr;
+                    const holiday = getWalloonHolidayByDate(dStr);
                     return (
                       <button
                         key={dStr}
@@ -1044,7 +1305,11 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                           setViewMode('day');
                         }}
                         className={`py-2.5 px-2 text-center border-r border-slate-100 hover:bg-white transition-colors ${
-                          isToday ? 'bg-blue-50/70' : ''
+                          isToday
+                            ? 'bg-blue-50/70'
+                            : holiday
+                            ? 'bg-rose-50/60'
+                            : ''
                         }`}
                       >
                         <div className="text-[11px] font-medium text-slate-500">
@@ -1054,6 +1319,8 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                           className={`text-xs font-mono tabular-nums mt-0.5 ${
                             isToday
                               ? 'text-blue-700 font-bold'
+                              : holiday
+                              ? 'text-rose-800 font-bold'
                               : 'text-slate-900 font-semibold'
                           }`}
                         >
@@ -1064,19 +1331,21 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                   })}
                 </div>
 
-                {/* Bande dédiée Journée entière (Intempéries & JC) */}
+                {/* Bande dédiée Journée entière (Jours fériés, Intempéries & JC) */}
                 {weekHasAnyAllDay && (
                   <div className="grid grid-cols-8 border-b border-slate-200 bg-sky-50/45">
                     <div className="px-3 py-2 text-[11px] font-semibold text-sky-800 border-r border-slate-200 flex items-center">
                       Journée
                     </div>
                     {weekDates.map((dStr) => {
+                      const holiday = getWalloonHolidayByDate(dStr);
                       const allDayEvs = entriesForDate(dStr).filter(isAllDayEntry);
                       return (
                         <div
                           key={`wk-allday-${dStr}`}
                           className="p-1.5 border-r border-slate-100 space-y-1"
                         >
+                          {holiday && renderHolidayChip(holiday)}
                           {allDayEvs.map((ev) => renderEventChip(ev, true))}
                         </div>
                       );
@@ -1123,12 +1392,29 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
 
         {viewMode === 'day' && (
           <div className="divide-y divide-slate-100">
-            {dayAllDayEntries.length > 0 && (
+            {(dayAllDayEntries.length > 0 || anchorHoliday) && (
               <div className="flex items-stretch bg-sky-50/45 border-b border-slate-200">
                 <div className="w-16 sm:w-24 shrink-0 px-2.5 sm:px-4 py-3 text-[11px] font-semibold text-sky-900 border-r border-slate-200 flex items-center">
                   Journée entière
                 </div>
                 <div className="flex-1 p-2.5 flex flex-wrap gap-2 items-center">
+                  {anchorHoliday && (
+                    <button
+                      type="button"
+                      onClick={() => setSelectedHoliday(anchorHoliday)}
+                      className="text-left rounded-lg px-3.5 py-2 border border-rose-300 bg-rose-100/80 shadow-2xs hover:shadow-xs transition-all min-w-[220px]"
+                    >
+                      <div className="flex items-center gap-2">
+                        <Flag className="w-3.5 h-3.5 shrink-0 text-rose-600" />
+                        <span className="text-xs font-bold text-rose-950">
+                          JF · {anchorHoliday.name}
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-rose-800 mt-0.5">
+                        {getHolidayCategoryLabel(anchorHoliday)} · Pré-encodé
+                      </div>
+                    </button>
+                  )}
                   {dayAllDayEntries.map((ev) => {
                     const proj = getProject(ev.projectId);
                     const color = proj?.color ?? '#334155';
@@ -1278,9 +1564,12 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                     {cells.map((dStr, i) => {
                       if (!dStr) return <div key={`ye-${mIdx}-${i}`} className="h-7" />;
                       const dayEvs = entriesForDate(dStr);
+                      const holiday = getWalloonHolidayByDate(dStr);
                       const isToday = dStr === todayStr;
                       const firstColor = dayEvs[0]
                         ? getProject(dayEvs[0].projectId)?.color ?? '#1D4ED8'
+                        : holiday
+                        ? '#E11D48'
                         : null;
 
                       return (
@@ -1298,13 +1587,19 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                             openInlineDraft(dStr, '09:00');
                           }}
                           title={
-                            dayEvs.length > 0
+                            holiday && dayEvs.length > 0
+                              ? `JF · ${holiday.name} + ${dayEvs.length} événement(s)`
+                              : holiday
+                              ? `JF · ${holiday.name} (${getHolidayCategoryLabel(holiday)})`
+                              : dayEvs.length > 0
                               ? `${dayEvs.length} événement(s) — Cliquer pour ouvrir le jour`
                               : 'Double-clic pour ajouter'
                           }
                           className={`h-7 rounded text-[11px] font-mono tabular-nums flex flex-col items-center justify-center transition-colors ${
                             isToday
                               ? 'bg-blue-700 text-white font-bold'
+                              : holiday
+                              ? 'bg-rose-50 border border-rose-300 font-semibold text-rose-900 hover:border-rose-500'
                               : dayEvs.length > 0
                               ? 'bg-white border border-slate-200 font-semibold text-slate-900 hover:border-blue-400'
                               : 'text-slate-600 hover:bg-white'
@@ -1344,6 +1639,8 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
               <h3 className="text-base font-bold text-slate-900">
                 {pendingInviteConfirm
                   ? 'Confirmer l’envoi de l’invitation'
+                  : selectedHoliday
+                  ? 'Jour férié · Pré-encodé B.O.C'
                   : selectedEntry?.source === 'project-controler'
                   ? `${selectedEntry.entryType} · Info Project-Controler`
                   : creatingNewEvent
@@ -1360,7 +1657,49 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
               </button>
             </div>
 
-            {pendingInviteConfirm ? (() => {
+            {selectedHoliday ? (
+              <div className="p-6 space-y-4">
+                <div className="p-3.5 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-950 flex items-start gap-2.5">
+                  <Flag className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                  <span>
+                    Ce jour férié est <strong>pré-encodé automatiquement</strong> dans votre calendrier B.O.C pour toutes les années et déduit des jours ouvrables (JO).
+                  </span>
+                </div>
+
+                <div className="space-y-2.5 text-sm">
+                  <div>
+                    <span className="text-xs text-slate-500">Intitulé :</span>
+                    <div className="font-bold text-slate-900">
+                      {selectedHoliday.name}
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                    <div>
+                      <span className="text-slate-500">Date :</span>
+                      <div className="font-mono font-semibold text-slate-900">
+                        {selectedHoliday.date}
+                      </div>
+                    </div>
+                    <div>
+                      <span className="text-slate-500">Statut :</span>
+                      <div className="font-medium text-rose-800">
+                        {getHolidayCategoryLabel(selectedHoliday)}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="pt-2 flex justify-end border-t border-slate-100">
+                  <button
+                    type="button"
+                    onClick={closeEventModal}
+                    className="px-4 py-2 rounded-lg bg-slate-900 text-xs font-medium text-white hover:bg-slate-800"
+                  >
+                    Fermer
+                  </button>
+                </div>
+              </div>
+            ) : pendingInviteConfirm ? (() => {
               const hasSessionMailConsent = Boolean(
                 getCachedCalendarAccessToken()
               );
@@ -1369,7 +1708,12 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                   <div className="p-4 rounded-xl bg-blue-50 border border-blue-200 space-y-2.5 text-xs text-blue-950">
                     <div className="font-bold text-sm text-blue-900 flex items-center gap-2">
                       <Send className="w-4 h-4 text-blue-700 shrink-0" />
-                      <span>Événement enregistré dans votre B.O.C</span>
+                      <span>
+                        {pendingInviteConfirm.occurrencesCount &&
+                        pendingInviteConfirm.occurrencesCount > 1
+                          ? `${pendingInviteConfirm.occurrencesCount} occurrences enregistrées dans votre B.O.C`
+                          : 'Événement enregistré dans votre B.O.C'}
+                      </span>
                     </div>
 
                     <div className="rounded-lg bg-emerald-50 border border-emerald-200 px-3 py-2 text-[11px] text-emerald-950 space-y-0.5">
@@ -1399,6 +1743,10 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                         {pendingInviteConfirm.date} à {pendingInviteConfirm.startTime}
                         {pendingInviteConfirm.location
                           ? ` · ${pendingInviteConfirm.location}`
+                          : ''}
+                        {pendingInviteConfirm.occurrencesCount &&
+                        pendingInviteConfirm.occurrencesCount > 1
+                          ? ` · Série (${pendingInviteConfirm.occurrencesCount}×)`
                           : ''}
                       </div>
                       <div className="pt-1 flex flex-wrap gap-1.5">
@@ -1635,6 +1983,155 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                   />
                 </div>
 
+                {creatingNewEvent && (
+                  <div className="rounded-xl border border-slate-200 bg-slate-50/80 p-3.5 space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <label
+                        htmlFor="event-recurrence-freq"
+                        className="flex items-center gap-1.5 text-xs font-semibold text-slate-900"
+                      >
+                        <Repeat className="w-3.5 h-3.5 text-blue-700" />
+                        <span>Périodicité</span>
+                      </label>
+                      {recurrenceFreq !== 'none' && (
+                        <span className="text-[11px] font-mono font-semibold text-blue-700">
+                          {plannedDates.length} occurrence(s)
+                        </span>
+                      )}
+                    </div>
+
+                    <select
+                      id="event-recurrence-freq"
+                      value={recurrenceFreq}
+                      onChange={(e) =>
+                        setRecurrenceFreq(e.target.value as RecurrenceFrequency)
+                      }
+                      className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                    >
+                      {(Object.keys(RECURRENCE_LABELS) as RecurrenceFrequency[]).map(
+                        (freqKey) => (
+                          <option key={freqKey} value={freqKey}>
+                            {RECURRENCE_LABELS[freqKey]}
+                          </option>
+                        )
+                      )}
+                    </select>
+
+                    {recurrenceFreq !== 'none' && (
+                      <div className="space-y-3 pt-1">
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <div>
+                            <span className="block text-[11px] font-medium text-slate-600 mb-1">
+                              Limite de répétition
+                            </span>
+                            <div className="grid grid-cols-2 gap-1 p-1 rounded-lg bg-slate-200/70">
+                              <button
+                                type="button"
+                                onClick={() => setRecurrenceEndMode('count')}
+                                className={`px-2 py-1 rounded-md text-[11px] font-semibold transition-colors ${
+                                  recurrenceEndMode === 'count'
+                                    ? 'bg-white text-slate-900 shadow-2xs'
+                                    : 'text-slate-600 hover:text-slate-900'
+                                }`}
+                              >
+                                Par nombre
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setRecurrenceEndMode('until')}
+                                className={`px-2 py-1 rounded-md text-[11px] font-semibold transition-colors ${
+                                  recurrenceEndMode === 'until'
+                                    ? 'bg-white text-slate-900 shadow-2xs'
+                                    : 'text-slate-600 hover:text-slate-900'
+                                }`}
+                              >
+                                Jusqu’au
+                              </button>
+                            </div>
+                          </div>
+
+                          {recurrenceEndMode === 'count' ? (
+                            <div>
+                              <label
+                                htmlFor="event-recurrence-count"
+                                className="block text-[11px] font-medium text-slate-600 mb-1"
+                              >
+                                Nombre d’occurrences (max 52)
+                              </label>
+                              <input
+                                id="event-recurrence-count"
+                                type="number"
+                                min={2}
+                                max={MAX_RECURRENCE_OCCURRENCES}
+                                value={recurrenceCount}
+                                onChange={(e) =>
+                                  setRecurrenceCount(
+                                    Math.max(
+                                      1,
+                                      Math.min(
+                                        MAX_RECURRENCE_OCCURRENCES,
+                                        Number(e.target.value) || 2
+                                      )
+                                    )
+                                  )
+                                }
+                                className="w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-sm font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                              />
+                            </div>
+                          ) : (
+                            <div>
+                              <label
+                                htmlFor="event-recurrence-until"
+                                className="block text-[11px] font-medium text-slate-600 mb-1"
+                              >
+                                Date de fin (max 52 occ.)
+                              </label>
+                              <input
+                                id="event-recurrence-until"
+                                type="date"
+                                min={editDate}
+                                value={recurrenceUntil}
+                                onChange={(e) => setRecurrenceUntil(e.target.value)}
+                                className="w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-sm font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                              />
+                            </div>
+                          )}
+                        </div>
+
+                        <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={skipWalloonHolidays}
+                            onChange={(e) =>
+                              setSkipWalloonHolidays(e.target.checked)
+                            }
+                            className="w-3.5 h-3.5 rounded border-slate-300 text-blue-700"
+                          />
+                          <span>
+                            Ignorer les jours fériés wallons (et Fête du Roi)
+                          </span>
+                        </label>
+
+                        <div className="rounded-lg bg-white border border-slate-200 px-3 py-2 text-[11px] text-slate-600 space-y-1">
+                          <div className="font-semibold text-slate-800">
+                            Aperçu : {plannedDates.length} occurrence(s) du{' '}
+                            <span className="font-mono">{plannedDates[0]}</span> au{' '}
+                            <span className="font-mono">
+                              {plannedDates[plannedDates.length - 1]}
+                            </span>
+                          </div>
+                          <div className="font-mono text-[10px] text-slate-500 truncate">
+                            {plannedDates.slice(0, 5).join(' · ')}
+                            {plannedDates.length > 5
+                              ? ` · … (+${plannedDates.length - 5})`
+                              : ''}
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 {/* Envoi demande de rendez-vous (Gmail / Outlook / ICS) */}
                 {invitePreview && (
                   <div className="rounded-xl border border-slate-200 bg-slate-50/80 p-3.5 space-y-3">
@@ -1753,7 +2250,11 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                       disabled={savingEntry}
                       className="px-4 py-2 rounded-lg bg-blue-700 text-xs font-medium text-white hover:bg-blue-800 disabled:opacity-60"
                     >
-                      {savingEntry ? 'Sauvegarde...' : 'Enregistrer'}
+                      {savingEntry
+                        ? 'Sauvegarde...'
+                        : creatingNewEvent && plannedDates.length > 1
+                        ? `Enregistrer (${plannedDates.length})`
+                        : 'Enregistrer'}
                     </button>
                   </div>
                 </div>

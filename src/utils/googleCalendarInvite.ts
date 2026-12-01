@@ -12,6 +12,7 @@ export interface CalendarInvitePayload {
   start: Date;
   end: Date;
   attendeeEmails: string[];
+  recurrence?: string[];
 }
 
 export async function sendGoogleCalendarInvites(
@@ -44,6 +45,9 @@ export async function sendGoogleCalendarInvites(
       dateTime: payload.end.toISOString(),
       timeZone,
     },
+    ...(payload.recurrence && payload.recurrence.length > 0
+      ? { recurrence: payload.recurrence }
+      : {}),
     attendees,
   };
 

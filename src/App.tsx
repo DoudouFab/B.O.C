@@ -67,6 +67,10 @@ import { LiveAppEmbedView } from './components/LiveAppEmbedView';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { useLocalAutoBackup } from './hooks/useLocalAutoBackup';
+import {
+  computeProjectControlerDelais,
+  PcDelaisInput,
+} from './utils/walloonHolidays';
 
 const LEGACY_BROKEN_PROJECT_CONTROLER_URL =
   'https://doudoufab.github.io/Project-Controler-Fabien.PIRQUIN/';
@@ -1091,6 +1095,69 @@ export default function App() {
     }
   };
 
+  const handleAddAnnotationSeries = async (
+    entry: {
+      projectId: string;
+      title: string;
+      details: string;
+      startTime?: string;
+      durationMinutes?: number;
+      location?: string;
+    },
+    dates: string[]
+  ): Promise<number> => {
+    const uniqueDates = Array.from(
+      new Set(
+        dates
+          .map((d) => safeDateStr(d, ''))
+          .filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d))
+      )
+    ).slice(0, 104);
+
+    if (uniqueDates.length === 0) return 0;
+    if (uniqueDates.length === 1) {
+      await handleAddAnnotation({ ...entry, date: uniqueDates[0] });
+      return 1;
+    }
+
+    const baseTs = Date.now();
+    const path = `controllers/${uid}/calendarEntries`;
+    try {
+      const CHUNK = 400;
+      for (let i = 0; i < uniqueDates.length; i += CHUNK) {
+        const batch = writeBatch(db);
+        const slice = uniqueDates.slice(i, i + CHUNK);
+        slice.forEach((dateStr, idx) => {
+          const id = `cal-${baseTs}-${i + idx}`;
+          batch.set(doc(db, 'controllers', uid, 'calendarEntries', id), {
+            ownerUid: uid,
+            projectId: entry.projectId || 'general',
+            date: dateStr,
+            title: entry.title.slice(0, 200),
+            details: (entry.details || '').slice(0, 600),
+            startTime: (entry.startTime || '09:00').slice(0, 5),
+            durationMinutes: Math.max(
+              0,
+              Math.min(1440, Number(entry.durationMinutes ?? 60))
+            ),
+            location: (entry.location || '').slice(0, 160),
+            entryType: 'Annotation',
+            source: 'boc',
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        });
+        await batch.commit();
+      }
+      showNotice(
+        `${uniqueDates.length} occurrences ajoutées au calendrier.`
+      );
+      return uniqueDates.length;
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, path);
+    }
+  };
+
   const handleUpdateCalendarEntry = async (
     id: string,
     patch: Partial<
@@ -1186,13 +1253,7 @@ export default function App() {
       marche3P?: PcLineItem[];
       avenants?: PcLineItem[];
       historiqueEA?: PcEaItem[];
-      delais?: {
-        os?: string;
-        base?: number;
-        jcRestants?: number;
-        joursRestants?: number;
-        finCalendrier?: string;
-        joursMarques?: Record<string, string>;
+      delais?: PcDelaisInput & {
         observationsOverrides?: Record<string, string>;
       };
     };
@@ -1359,44 +1420,34 @@ export default function App() {
         existingMatch?.startDate ?? '2026-09-01'
       );
 
-      const explicitFinCalendrier = normalizeDateStr(
-        d.delais?.finCalendrier,
-        ''
-      );
-      const jcFromPc =
-        typeof d.delais?.jcRestants === 'number'
-          ? d.delais.jcRestants
-          : typeof d.delais?.joursRestants === 'number'
-          ? d.delais.joursRestants
-          : typeof d.delais?.base === 'number'
-          ? d.delais.base
-          : null;
+      const computedDelais = computeProjectControlerDelais(d.delais);
 
       const contractualEndDate =
-        explicitFinCalendrier ||
-        (jcFromPc !== null && jcFromPc > 0
-          ? addDaysFromToday(jcFromPc)
-          : existingMatch?.contractualEndDate ??
-            existingMatch?.estimatedEndDate ??
-            '2027-02-28');
+        computedDelais.hasComputedRemaining && computedDelais.contractualEndDate
+          ? computedDelais.contractualEndDate
+          : normalizeDateStr(d.delais?.finCalendrier, '') ||
+            existingMatch?.contractualEndDate ||
+            existingMatch?.estimatedEndDate ||
+            '2027-02-28';
 
-      const delaiRestantJours =
-        jcFromPc !== null && jcFromPc >= 0
-          ? Math.round(jcFromPc)
-          : /^\d{4}-\d{2}-\d{2}$/.test(contractualEndDate)
-          ? Math.max(
-              0,
-              Math.ceil(
-                (new Date(contractualEndDate).getTime() - Date.now()) /
-                  (1000 * 60 * 60 * 24)
-              )
+      const delaiRestantJours = computedDelais.hasComputedRemaining
+        ? computedDelais.remainingDays
+        : /^\d{4}-\d{2}-\d{2}$/.test(contractualEndDate)
+        ? Math.max(
+            0,
+            Math.ceil(
+              (new Date(contractualEndDate).getTime() - Date.now()) /
+                (1000 * 60 * 60 * 24)
             )
-          : existingMatch?.delaiRestantJours ?? 0;
+          )
+        : existingMatch?.delaiRestantJours ?? 0;
 
-      // Préserver la fin estimée personnalisée du contrôleur si le chantier existe déjà
-      const estimatedEndDate = existingMatch?.estimatedEndDate
-        ? existingMatch.estimatedEndDate
-        : contractualEndDate;
+      // Préserver la fin estimée personnalisée du contrôleur si elle diffère de la fin contractuelle
+      const estimatedEndDate =
+        existingMatch?.estimatedEndDate &&
+        existingMatch.estimatedEndDate !== existingMatch.contractualEndDate
+          ? existingMatch.estimatedEndDate
+          : contractualEndDate;
 
       const nextProjectData: Project = {
         id: targetProjId,
@@ -2695,6 +2746,7 @@ export default function App() {
                   controllerName={controller.displayName}
                   controllerEmail={controller.email}
                   onAddAnnotation={handleAddAnnotation}
+                  onAddAnnotationSeries={handleAddAnnotationSeries}
                   onUpdateEntry={handleUpdateCalendarEntry}
                   onDeleteEntry={handleDeleteCalendarEntry}
                   onChangeProjectColor={handleChangeProjectColor}
